@@ -123,6 +123,7 @@ public struct EspansoMatch: Identifiable, Codable, Equatable {
 
     // Convenience: a short preview of the replacement for display
     public var replacementPreview: String {
-        (replace ?? form ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if isSecret { return "•••••• (secret)" }
+        return (replace ?? form ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

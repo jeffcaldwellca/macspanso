@@ -14,6 +14,10 @@ struct MatchManagerView: View {
     @ObservedObject var store: EspansoConfigStore
     @ObservedObject var processManager: EspansoProcessManager
     @ObservedObject var session: EditorSession
+    /// The secret gate, passed to the editor (nil: secrets unavailable).
+    var secretAccess: SecretAccess? = nil
+    /// The secret store, for Diagnostics' orphan list (nil: unavailable).
+    var secretStore: SecretStore? = nil
 
     @State private var selectedTab: AppTab = .matches
     @State private var selectedMatchIDs: Set<UUID> = []
@@ -171,7 +175,8 @@ struct MatchManagerView: View {
             AboutView(
                 matchDirectory: store.matchDirectory,
                 store: store,
-                processManager: processManager
+                processManager: processManager,
+                secretStore: secretStore
             )
         }
     }
@@ -234,7 +239,8 @@ struct MatchManagerView: View {
                 onSave: { selectedMatchIDs = [$0.id]; editorGeneration += 1 },
                 // Re-init the form from the stored match, discarding the draft.
                 onCancel: { editorGeneration += 1 },
-                onDirtyChange: { session.hasUnsavedChanges = $0 }
+                onDirtyChange: { session.hasUnsavedChanges = $0 },
+                access: secretAccess
             )
             // Increment editorGeneration on save so SwiftUI re-inits the form,
             // resetting initialMatch and clearing the dirty flag.
@@ -246,7 +252,8 @@ struct MatchManagerView: View {
                 store: store,
                 onSave: { selectedMatchIDs = [$0.id]; isCreatingNew = false },
                 onCancel: { isCreatingNew = false },
-                onDirtyChange: { session.hasUnsavedChanges = $0 }
+                onDirtyChange: { session.hasUnsavedChanges = $0 },
+                access: secretAccess
             )
             .id("new")  // force re-init when triggered from menu bar
         } else if store.allMatches.isEmpty, !store.unreadableFiles.isEmpty {

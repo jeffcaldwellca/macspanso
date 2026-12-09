@@ -4,9 +4,11 @@ import SwiftUI
 struct DiagnosticsView: View {
     let store: EspansoConfigStore
     let processManager: EspansoProcessManager
+    var secretStore: SecretStore? = nil
 
     @State private var report: String = "Collecting diagnostics…"
     @State private var copied = false
+    @State private var orphans: [SecretDiagnostics.OrphanRow] = []
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -36,6 +38,11 @@ struct DiagnosticsView: View {
                     .textSelection(.enabled)
             }
 
+            if secretStore != nil && !orphans.isEmpty {
+                Divider()
+                orphanList
+            }
+
             Divider()
 
             // Copy button
@@ -57,12 +64,57 @@ struct DiagnosticsView: View {
             .background(Color(nsColor: .windowBackgroundColor))
         }
         .frame(width: 560, height: 480)
-        .task { report = await buildReport() }
+        .task { await refresh() }
+    }
+
+    // MARK: - Orphaned secrets
+
+    private var orphanList: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Orphaned Secrets")
+                .font(.subheadline)
+                .fontWeight(.semibold)
+            ScrollView {
+                VStack(spacing: 4) {
+                    ForEach(orphans) { row in
+                        HStack {
+                            Text(row.trigger)
+                                .font(.system(.caption, design: .monospaced))
+                                .lineLimit(1)
+                            Spacer()
+                            Text(row.orphanedSince.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted)))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button("Delete") { deleteOrphan(row) }
+                                .controlSize(.small)
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 110)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private func deleteOrphan(_ row: SecretDiagnostics.OrphanRow) {
+        guard let secretStore else { return }
+        try? secretStore.delete(id: row.id)
+        Task { await refresh() }
+    }
+
+    private func refresh() async {
+        // Attributes only (no secret data), so this neither prompts nor blocks noticeably.
+        let items = secretStore.flatMap { try? $0.allItems() }
+        let referenced = await MainActor.run { SecretDiagnostics.referencedIDs(in: store.allMatches) }
+        orphans = items.map { SecretDiagnostics.orphanRows($0, referenced: referenced) } ?? []
+        report = await buildReport(secretItems: items)
     }
 
     // MARK: - Report builder
 
-    private func buildReport() async -> String {
+    private func buildReport(secretItems: [SecretItemInfo]?) async -> String {
         var lines: [String] = []
 
         let fm = FileManager.default
@@ -162,6 +214,9 @@ struct DiagnosticsView: View {
             }
             lines += section("Loaded Files (\(matchFiles.count) total)", fileLines)
         }
+
+        // Secrets (counts only; labels and values never enter the report)
+        lines += section("Secrets", [secretItems.map(SecretDiagnostics.summary) ?? "Secrets: unavailable"])
 
         return lines.joined(separator: "\n")
     }

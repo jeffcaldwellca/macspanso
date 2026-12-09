@@ -13,6 +13,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private var windowController: MatchManagerWindowController?
     private let backupManager: BackupManager
     private let updateChecker: UpdateChecker
+    private let secretAccess: SecretAccess?
+    private let secretStore: SecretStore?
     private var didCreateSessionSnapshot = false
     private let hotKeys = GlobalHotKeys()
     private static let hotKeysDefaultsKey = "macspanso.globalHotKeysEnabled"
@@ -20,11 +22,14 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private static let espansoURL = URL(string: "https://espanso.org")!
     private static let releasesURL = URL(string: "https://github.com/jeffcaldwellca/macspanso/releases/latest")!
 
-    init(store: EspansoConfigStore, processManager: EspansoProcessManager, updateChecker: UpdateChecker) {
+    init(store: EspansoConfigStore, processManager: EspansoProcessManager, updateChecker: UpdateChecker,
+         secretAccess: SecretAccess? = nil, secretStore: SecretStore? = nil) {
         self.store = store
         self.processManager = processManager
         self.backupManager = BackupManager(matchDirectory: store.matchDirectory, store: store)
         self.updateChecker = updateChecker
+        self.secretAccess = secretAccess
+        self.secretStore = secretStore
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
 
@@ -150,6 +155,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             menu.addItem(importItem)
 
             menu.addItem(buildSnapshotsMenuItem())
+            if let secretsItem = buildSecretMatchesMenuItem() { menu.addItem(secretsItem) }
 
             menu.addItem(.separator())
 
@@ -214,6 +220,43 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(quitItem)
     }
 
+    // MARK: - Secret matches
+
+    private func buildSecretMatchesMenuItem() -> NSMenuItem? {
+        guard let secretAccess else { return nil }
+        let settings = secretAccess.settings
+        let submenu = NSMenu()
+
+        func menuItem(_ model: SecretMenuModel.Item) -> NSMenuItem {
+            let item = NSMenuItem(title: model.title, action: #selector(applySecretSettings(_:)), keyEquivalent: "")
+            item.target = self
+            item.state = model.isChecked ? .on : .off
+            item.representedObject = model.applying
+            return item
+        }
+
+        submenu.addItem(menuItem(SecretMenuModel.requireAuthItem(for: settings)))
+
+        let graceMenu = NSMenu()
+        SecretMenuModel.graceItems(for: settings).forEach { graceMenu.addItem(menuItem($0)) }
+        let graceItem = NSMenuItem(title: "Grace Period", action: nil, keyEquivalent: "")
+        graceItem.submenu = graceMenu
+        submenu.addItem(graceItem)
+
+        let parent = NSMenuItem(title: "Secret Matches", action: nil, keyEquivalent: "")
+        parent.submenu = submenu
+        return parent
+    }
+
+    /// A refused downgrade (or any failure) changes nothing; the menu is rebuilt from the
+    /// effective settings the next time it opens.
+    @objc private func applySecretSettings(_ sender: NSMenuItem) {
+        guard let secretAccess, let new = sender.representedObject as? ProtectionSettings else { return }
+        Task { @MainActor in
+            try? await secretAccess.updateSettings(new)
+        }
+    }
+
     // MARK: - Actions
 
     @objc private func openMatchManager() {
@@ -238,7 +281,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             Task { try? await backupManager.createSnapshot() }
         }
         if windowController == nil {
-            let wc = MatchManagerWindowController(store: store, processManager: processManager)
+            let wc = MatchManagerWindowController(store: store, processManager: processManager,
+                                                  secretAccess: secretAccess, secretStore: secretStore)
             // window is guaranteed non-nil: MatchManagerWindowController calls
             // super.init(window: panel) so window is always set after init.
             let window = wc.window!

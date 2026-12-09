@@ -5,6 +5,7 @@ struct AboutView: View {
     var matchDirectory: URL? = nil
     var store: EspansoConfigStore? = nil
     var processManager: EspansoProcessManager? = nil
+    var secretStore: SecretStore? = nil
 
     @State private var showDiagnostics = false
     @State private var showLogViewer = false
@@ -40,7 +41,7 @@ struct AboutView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .sheet(isPresented: $showDiagnostics) {
             if let s = store, let p = processManager {
-                DiagnosticsView(store: s, processManager: p)
+                DiagnosticsView(store: s, processManager: p, secretStore: secretStore)
             }
         }
         .sheet(isPresented: $showLogViewer) {

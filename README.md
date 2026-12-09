@@ -86,6 +86,17 @@ macspanso lives in your menu bar. Click the icon to:
 
 **Form with placeholders** — the trigger shows a native popup with fill-in fields before expanding. Write the template with `[[fieldname]]` placeholders. Each field can be a plain text input or a dropdown list.
 
+### Secret matches
+
+Mark a match as secret in the editor to keep its replacement (a password, a token) out of your YAML.
+
+- The value is stored in your login Keychain. The YAML file holds only a reference to it.
+- Secrets are always typed out, never pasted, so they don't pass through the clipboard.
+- Optionally require Touch ID before a secret expands: turn on **Require Touch ID for Secrets** under **Secret Matches** in the menu, and choose a **Grace Period** (none, 1, 2, 5 or 15 minutes) during which further expansions don't ask again. Each match can override the app setting with **Use app setting**, **Protected** or **Not protected**.
+- Secret values don't travel in backups or exports. A match restored on another Mac shows "Secret not set on this Mac" until you enter the value there.
+- When you delete a secret match its Keychain item is kept for 30 days, so restoring a snapshot can bring the value back. To clear one sooner, delete it from the **Orphaned Secrets** list in Diagnostics (About tab).
+- macspanso must be running for secrets to expand. If it isn't, expansion relaunches it in the background.
+
 ### Search
 
 Type in the search bar at the top of the match list to filter by trigger text, replacement preview, or label.

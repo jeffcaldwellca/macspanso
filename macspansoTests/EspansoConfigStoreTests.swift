@@ -399,3 +399,183 @@ extension EspansoConfigStoreTests {
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), brokenYAML)
     }
 }
+
+// MARK: - Secret orphan tracking and duplication
+
+@MainActor
+extension EspansoConfigStoreTests {
+    private func secretYAML(id: UUID, trigger: String) throws -> String {
+        let m = SecretReference.makeSecret(EspansoMatch(trigger: trigger, replace: ""), id: id)
+        return try YAMLSerializer.encode([m])
+    }
+
+    private func makeSecretStore(
+        _ secrets: InMemorySecretStore, yaml: String, file: String = "base.yml"
+    ) throws -> EspansoConfigStore {
+        try yaml.write(to: dir.appendingPathComponent(file), atomically: true, encoding: .utf8)
+        let store = EspansoConfigStore(matchDirectory: dir, secretStore: secrets)
+        store.load()
+        return store
+    }
+
+    private func payload(_ value: String = "s3cret", _ p: ProtectionOverride = .protected) -> SecretPayload {
+        SecretPayload(value: value, protection: p, appSettings: ProtectionSettings())
+    }
+
+    func testDeletingSecretMatchMarksItemOrphanedNotDeleted() throws {
+        let id = UUID()
+        let secrets = InMemorySecretStore()
+        secrets.items[id] = (payload(), "l", nil)
+        let store = try makeSecretStore(secrets, yaml: try secretYAML(id: id, trigger: "::s"))
+        XCTAssertNil(secrets.items[id]?.orphanedSince)
+        let match = try XCTUnwrap(store.allMatches.first)
+        try store.delete(matchID: match.id)
+        XCTAssertNotNil(secrets.items[id])
+        XCTAssertNotNil(secrets.items[id]?.orphanedSince)
+    }
+
+    func testUnparseableFileMeansNoItemIsMarked() throws {
+        let id = UUID()
+        let secrets = InMemorySecretStore()
+        secrets.items[id] = (payload(), "l", nil)
+        try "matches: [unclosed".write(to: dir.appendingPathComponent("broken.yml"),
+                                       atomically: true, encoding: .utf8)
+        let store = try makeSecretStore(secrets, yaml: """
+        matches:
+          - trigger: "::a"
+            replace: A
+        """)
+        XCTAssertFalse(store.unreadableFiles.isEmpty)
+        store.reconcileSecrets()
+        XCTAssertNil(secrets.items[id]?.orphanedSince)
+    }
+
+    func testUnparseablePackageFileMeansNoItemIsMarked() throws {
+        let id = UUID()
+        let secrets = InMemorySecretStore()
+        secrets.items[id] = (payload(), "l", nil)
+        let pkg = dir.appendingPathComponent("packages/pkg")
+        try FileManager.default.createDirectory(at: pkg, withIntermediateDirectories: true)
+        try "matches: [unclosed".write(to: pkg.appendingPathComponent("package.yml"),
+                                       atomically: true, encoding: .utf8)
+        let store = try makeSecretStore(secrets, yaml: """
+        matches:
+          - trigger: "::a"
+            replace: A
+        """)
+        XCTAssertTrue(store.matchFiles.contains { $0.isPackage && $0.parseError != nil })
+        store.reconcileSecrets()
+        XCTAssertNil(secrets.items[id]?.orphanedSince)
+    }
+
+    func testMissingMatchDirectoryMeansNoItemIsMarked() throws {
+        let id = UUID()
+        let secrets = InMemorySecretStore()
+        secrets.items[id] = (payload(), "l", nil)
+        let missing = dir.appendingPathComponent("nope")
+        let store = EspansoConfigStore(matchDirectory: missing, secretStore: secrets)
+        store.load()
+        XCTAssertFalse(store.lastScanSucceeded)
+        XCTAssertNil(secrets.items[id]?.orphanedSince)
+    }
+
+    func testEmptyDirectoryIsSuccessfulScanAndOrphansItems() throws {
+        let id = UUID()
+        let secrets = InMemorySecretStore()
+        secrets.items[id] = (payload(), "l", nil)
+        let store = EspansoConfigStore(matchDirectory: dir, secretStore: secrets)
+        store.load()
+        XCTAssertTrue(store.lastScanSucceeded)
+        XCTAssertNotNil(secrets.items[id]?.orphanedSince)
+    }
+
+    func testMovingSecretMatchBetweenFilesDoesNotOrphan() throws {
+        let id = UUID()
+        let secrets = InMemorySecretStore()
+        secrets.items[id] = (payload(), "l", nil)
+        let store = try makeSecretStore(secrets, yaml: try secretYAML(id: id, trigger: "::s"))
+        let match = try XCTUnwrap(store.allMatches.first)
+        try store.move(matchID: match.id, to: dir.appendingPathComponent("other.yml"))
+        XCTAssertNil(secrets.items[id]?.orphanedSince)
+        XCTAssertNotNil(secrets.items[id])
+    }
+
+    func testReferencedOrphanIsClearedOnLoad() throws {
+        let id = UUID()
+        let secrets = InMemorySecretStore()
+        secrets.items[id] = (payload(), "l", Date(timeIntervalSince1970: 5))
+        _ = try makeSecretStore(secrets, yaml: try secretYAML(id: id, trigger: "::s"))
+        XCTAssertNil(secrets.items[id]?.orphanedSince)
+    }
+
+    func testDuplicateSecretMatchCreatesOwnItemWithSamePayload() throws {
+        let id = UUID()
+        let secrets = InMemorySecretStore()
+        secrets.items[id] = (payload("hunter2", .notProtected), "l", nil)
+        let store = try makeSecretStore(secrets, yaml: try secretYAML(id: id, trigger: "::s"))
+        let original = try XCTUnwrap(store.allMatches.first)
+        let copy = try store.duplicate(matchID: original.id)
+
+        let newID = try XCTUnwrap(copy.secretID)
+        XCTAssertNotEqual(newID, id)
+        XCTAssertEqual(secrets.items.count, 2)
+        let item = try XCTUnwrap(secrets.items[newID])
+        XCTAssertEqual(item.payload, secrets.items[id]?.payload)
+        XCTAssertEqual(item.payload?.value, "hunter2")
+        XCTAssertEqual(item.payload?.protection, .notProtected)
+        XCTAssertEqual(item.label, "macspanso: \(copy.primaryTrigger)")
+        XCTAssertNil(item.orphanedSince)
+        XCTAssertNil(secrets.items[id]?.orphanedSince)
+    }
+
+    func testDuplicateWithMissingPayloadCreatesNoItem() throws {
+        let id = UUID()
+        let secrets = InMemorySecretStore()
+        let store = try makeSecretStore(secrets, yaml: try secretYAML(id: id, trigger: "::s"))
+        let original = try XCTUnwrap(store.allMatches.first)
+        let copy = try store.duplicate(matchID: original.id)
+        XCTAssertNotNil(copy.secretID)
+        XCTAssertNotEqual(copy.secretID, id)
+        XCTAssertTrue(secrets.items.isEmpty)
+    }
+
+    /// M-1: two matches share one id (hand-copied YAML); converting one to plain must leave the
+    /// item for the other.
+    func testConvertingOneOfTwoSharersKeepsTheItem() throws {
+        let id = UUID()
+        let secrets = InMemorySecretStore()
+        secrets.items[id] = (payload("hunter2"), "macspanso: ::a", nil)
+        let a = SecretReference.makeSecret(EspansoMatch(trigger: "::a", replace: ""), id: id)
+        let b = SecretReference.makeSecret(EspansoMatch(trigger: "::b", replace: ""), id: id)
+        let store = try makeSecretStore(secrets, yaml: try YAMLSerializer.encode([a, b]))
+        let first = try XCTUnwrap(store.allMatches.first { $0.trigger == "::a" })
+        try store.update(SecretReference.makePlain(first, value: "hunter2"))
+        XCTAssertFalse(SecretEditState.shouldDeleteAfterConvertingToPlain(id, remaining: store.allMatches))
+        let second = try XCTUnwrap(store.allMatches.first { $0.trigger == "::b" })
+        try store.update(SecretReference.makePlain(second, value: "hunter2"))
+        XCTAssertTrue(SecretEditState.shouldDeleteAfterConvertingToPlain(id, remaining: store.allMatches))
+    }
+
+    /// M-8: plain → secret through the store leaves no trace of the value in the file.
+    func testPlainToSecretRemovesTheValueFromTheFile() throws {
+        let secrets = InMemorySecretStore()
+        let store = try makeSecretStore(secrets, yaml: """
+        matches:
+          - trigger: "::pw"
+            replace: "correct horse battery staple"
+            propagate_case: true
+            force_clipboard: true
+        """)
+        let url = dir.appendingPathComponent("base.yml")
+        XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).contains("correct horse battery staple"))
+        let plain = try XCTUnwrap(store.allMatches.first)
+        let id = UUID()
+        try store.update(SecretReference.makeSecret(plain, id: id))
+        let text = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertFalse(text.contains("correct horse battery staple"))
+        XCTAssertFalse(text.contains("force_clipboard"))
+        XCTAssertFalse(text.contains("propagate_case"))
+        XCTAssertTrue(text.contains(SecretReference.command(for: id)))
+        XCTAssertEqual(store.allMatches.first?.secretID, id)
+    }
+}

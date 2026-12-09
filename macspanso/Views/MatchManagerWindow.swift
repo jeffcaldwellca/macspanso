@@ -7,7 +7,8 @@ final class MatchManagerWindowController: NSWindowController, NSWindowDelegate {
     private let processManager: EspansoProcessManager
     private let session = EditorSession()
 
-    init(store: EspansoConfigStore, processManager: EspansoProcessManager) {
+    init(store: EspansoConfigStore, processManager: EspansoProcessManager, secretAccess: SecretAccess? = nil,
+         secretStore: SecretStore? = nil) {
         self.store = store
         self.processManager = processManager
 
@@ -32,7 +33,8 @@ final class MatchManagerWindowController: NSWindowController, NSWindowDelegate {
 
         // Use NSHostingController (not NSHostingView) so SwiftUI gets full responder-chain
         // integration, keyboard focus cycling, and scene-environment setup.
-        let rootView = MatchManagerView(store: store, processManager: processManager, session: session)
+        let rootView = MatchManagerView(store: store, processManager: processManager, session: session,
+                                        secretAccess: secretAccess, secretStore: secretStore)
         let hc = NSHostingController(rootView: rootView)
         panel.contentViewController = hc
 

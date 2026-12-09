@@ -1,4 +1,6 @@
+.claude/worktrees/
 .superpowers/
+docs/superpowers/
 
 # Xcode build artifacts
 build/

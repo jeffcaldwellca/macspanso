@@ -8,6 +8,8 @@ struct MatchEditorForm: View {
     let store: EspansoConfigStore
     let onSave: (EspansoMatch) -> Void
     let onCancel: () -> Void
+    /// nil when secrets aren't available: no Secret toggle, existing secrets stay as they are.
+    let access: SecretAccess?
     /// Told whenever the form gains or loses unsaved edits, so the window can
     /// ask before throwing them away.
     var onDirtyChange: (Bool) -> Void = { _ in }
@@ -22,6 +24,8 @@ struct MatchEditorForm: View {
     @State private var savedTriggers: [String]? = nil
     @State private var destinationURL: URL? = nil
     @State private var regexTestInput: String = ""
+    @State private var secret: SecretEditState
+    @State private var isSaving = false
 
     private static let lastDestinationKey = "macspanso.lastDestinationFilePath"
 
@@ -31,7 +35,8 @@ struct MatchEditorForm: View {
         store: EspansoConfigStore,
         onSave: @escaping (EspansoMatch) -> Void,
         onCancel: @escaping () -> Void,
-        onDirtyChange: @escaping (Bool) -> Void = { _ in }
+        onDirtyChange: @escaping (Bool) -> Void = { _ in },
+        access: SecretAccess? = nil
     ) {
         self.initialMatch = match
         self.sourceFile = sourceFile
@@ -39,6 +44,8 @@ struct MatchEditorForm: View {
         self.onSave = onSave
         self.onCancel = onCancel
         self.onDirtyChange = onDirtyChange
+        self.access = access
+        _secret = State(initialValue: SecretEditState.initial(for: match, access: access))
         _draft = State(initialValue: match)
         _useRegex = State(initialValue: match.regex != nil)
         _isFormMatch = State(initialValue: match.form != nil)
@@ -51,9 +58,11 @@ struct MatchEditorForm: View {
     private var isDirty: Bool {
         var baseline = initialMatch
         baseline.id = draft.id
-        return draft != baseline
+        return draft != baseline || secret.isDirty
     }
-    private var canSave: Bool { validationErrors.isEmpty && isDirty }
+    private var canSave: Bool {
+        validationErrors.isEmpty && secret.validationError(isFormMatch: isFormMatch) == nil && isDirty && !isSaving
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -81,7 +90,7 @@ struct MatchEditorForm: View {
                     if isNew { destinationSection }
                     triggerSection
                     replacementSection
-                    if !isFormMatch {
+                    if !isFormMatch && !secret.isSecret {
                         VariableBuilderView(vars: $draft.vars)
                     }
                     optionsSection
@@ -122,6 +131,7 @@ struct MatchEditorForm: View {
             .padding(16)
         }
         .onChange(of: draft) { _ in revalidate() }
+        .onChange(of: secret) { _ in revalidate() }
         .onChange(of: isDirty) { onDirtyChange($0) }
         .onAppear { onDirtyChange(isDirty) }
         .onDisappear { onDirtyChange(false) }
@@ -394,25 +404,31 @@ struct MatchEditorForm: View {
                     .foregroundStyle(.secondary)
                     .textCase(.uppercase)
                 Spacer()
-                Picker("", selection: $isFormMatch) {
-                    Text("Text").tag(false)
-                    Text("Form").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 140)
-                .onChange(of: isFormMatch) { wantsForm in
-                    if wantsForm {
-                        draft.form = draft.replace ?? ""
-                        draft.replace = nil
-                    } else {
-                        draft.replace = draft.form ?? ""
-                        draft.form = nil
-                        draft.formFields = nil
+                if !secret.isSecret {
+                    Picker("", selection: $isFormMatch) {
+                        Text("Text").tag(false)
+                        Text("Form").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 140)
+                    .onChange(of: isFormMatch) { wantsForm in
+                        if wantsForm {
+                            draft.form = draft.replace ?? ""
+                            draft.replace = nil
+                        } else {
+                            draft.replace = draft.form ?? ""
+                            draft.form = nil
+                            draft.formFields = nil
+                        }
                     }
                 }
             }
 
-            if isFormMatch {
+            SecretSection(state: $secret, draft: $draft, access: access, isFormMatch: isFormMatch)
+
+            if secret.isSecret {
+                EmptyView()  // The value is edited in the Secret section; the YAML only holds a reference.
+            } else if isFormMatch {
                 FormFieldsSection(
                     formTemplate: Binding(
                         get: { draft.form ?? "" },
@@ -447,7 +463,7 @@ struct MatchEditorForm: View {
     }
 
     private var previewSection: some View {
-        let preview = MatchExpander.preview(of: draft)
+        let preview = MatchExpander.preview(of: secret.validationTarget(for: draft))
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
                 Image(systemName: "eye")
@@ -478,7 +494,7 @@ struct MatchEditorForm: View {
     }
 
     private var previewHasUnexecutedVars: Bool {
-        (draft.vars ?? []).contains { v in
+        !secret.isSecret && (draft.vars ?? []).contains { v in
             v.type == .shell || v.type == .script || v.type == .random
         }
     }
@@ -495,10 +511,14 @@ struct MatchEditorForm: View {
                 get: { draft.word ?? false },
                 set: { draft.word = $0 ? true : nil }
             ))
-            Toggle("Propagate case", isOn: Binding(
-                get: { draft.propagateCase ?? false },
-                set: { draft.propagateCase = $0 ? true : nil }
-            ))
+            // A secret never propagates case (Caps Lock would change a password); the YAML
+            // shape drops it on save.
+            if !secret.isSecret {
+                Toggle("Propagate case", isOn: Binding(
+                    get: { draft.propagateCase ?? false },
+                    set: { draft.propagateCase = $0 ? true : nil }
+                ))
+            }
         }
     }
 
@@ -557,8 +577,9 @@ struct MatchEditorForm: View {
         // Only a duplicate in the same file blocks saving. The same trigger in
         // another file is a warning (see `conflictsWithOtherFile`): blocking it
         // would make an already-conflicting match impossible to edit at all.
+        // A secret is validated in the shape that will be written (see SecretEditState).
         var errors = MatchValidator.validate(
-            draft,
+            secret.validationTarget(for: draft),
             existingMatches: siblingMatches,
             globalVarNames: Set(store.globalVarNames)
         )
@@ -580,7 +601,8 @@ struct MatchEditorForm: View {
 
     private func save() {
         revalidate()
-        guard validationErrors.isEmpty else { return }
+        guard validationErrors.isEmpty, secret.validationError(isFormMatch: isFormMatch) == nil, !isSaving
+        else { return }
         var matchToSave = draft
         // Silently strip empty strings from dropdown option lists before writing to disk.
         if let fields = matchToSave.formFields, !fields.isEmpty {
@@ -593,18 +615,61 @@ struct MatchEditorForm: View {
             }
             matchToSave.formFields = cleaned.isEmpty ? nil : cleaned
         }
+        switch secret.savePlan(draftReplace: draft.replace) {
+        case .plain:
+            if writeYAML(matchToSave) { finishSave(matchToSave) }
+        case .convertToPlain(let id):
+            // YAML first, so the value is always in at least one place. If the delete fails the
+            // item is unreferenced and orphan cleanup removes it. Another match still using the
+            // same id keeps the item.
+            guard writeYAML(matchToSave) else { return }
+            if SecretEditState.shouldDeleteAfterConvertingToPlain(id, remaining: store.allMatches) {
+                try? access?.deleteSecret(id)
+            }
+            finishSave(matchToSave)
+        case .writeSecret(let id, let value, let overrideChanged):
+            let secretMatch = SecretReference.makeSecret(matchToSave, id: id)
+            let state = secret
+            let createdItem = state.existingID == nil
+            isSaving = true
+            Task { @MainActor in
+                defer { isSaving = false }
+                // Keychain first: the YAML never references a value that wasn't stored.
+                if let message = await state.writeKeychain(
+                    id: id, value: value, overrideChanged: overrideChanged,
+                    label: SecretEditState.keychainLabel(for: secretMatch), access: access) {
+                    saveError = message
+                    return
+                }
+                guard writeYAML(secretMatch) else {
+                    if createdItem { try? access?.deleteSecret(id) }
+                    return
+                }
+                if state.showsOlderCopiesNotice(isNewMatch: isNew) { OlderCopiesNotice.present() }
+                finishSave(secretMatch)
+            }
+        }
+    }
+
+    /// Writes the match to its file; on failure sets `saveError` and returns false.
+    private func writeYAML(_ match: EspansoMatch) -> Bool {
         do {
             if isNew {
                 let target = destinationURL ?? defaultDestination
-                try store.add(matchToSave, to: target)
+                try store.add(match, to: target)
                 UserDefaults.standard.set(target.path, forKey: Self.lastDestinationKey)
             } else {
-                try store.update(matchToSave)
+                try store.update(match)
             }
-            saveError = nil
-            onSave(matchToSave)
+            return true
         } catch {
             saveError = error.localizedDescription
+            return false
         }
+    }
+
+    private func finishSave(_ match: EspansoMatch) {
+        saveError = nil
+        onSave(match)
     }
 }

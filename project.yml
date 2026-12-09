@@ -21,19 +21,41 @@ targets:
     platform: macOS
     sources:
       - path: macspanso
+      - path: Shared
     info:
       path: macspanso/App/Info.plist
       properties:
         LSUIElement: true
         CFBundleName: macspanso
         CFBundleDisplayName: macspanso
-        CFBundleShortVersionString: "1.5.0"
-        CFBundleVersion: "8"
+        CFBundleShortVersionString: "1.6.0"
+        CFBundleVersion: "9"
         NSHumanReadableCopyright: "Copyright © 2026 Macspanso"
     dependencies:
       - package: Yams
+      - target: macspanso-secret
+        embed: true
+        codeSign: true
+        copy:
+          destination: executables
     settings:
       base:
+        DEVELOPMENT_TEAM: 88ZPCYS252
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+  macspanso-secret:
+    type: tool
+    platform: macOS
+    sources:
+      - path: macspanso-secret
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_NAME: macspanso-secret
+        PRODUCT_BUNDLE_IDENTIFIER: com.macspanso.macspanso-secret
+        # Embedded in the app; installing it separately turns an archive into a
+        # Generic Xcode Archive that can't be exported for Developer ID.
+        SKIP_INSTALL: YES
         DEVELOPMENT_TEAM: 88ZPCYS252
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: "-"

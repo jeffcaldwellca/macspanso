@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0] - 2026-12-09
+
+### Added
+- **Secret matches** — mark a match as Secret in the editor to keep its replacement (a passphrase, a token) out of your match files. The value is stored in your login Keychain and the YAML holds only a reference that macspanso resolves when espanso expands the trigger. Secrets are always typed, never pasted, never appear in the match list, search or previews, and aren't included in backups or new snapshots (converting an existing match offers to delete older snapshots that may still hold its text).
+- **Optional Touch ID for secrets** — under Secret Matches in the menu, require Touch ID (or your password) before a secret expands, with a grace period of none, 1, 2, 5 or 15 minutes. Each match can use the app setting or be marked Protected or Not protected. Weakening protection, revealing a protected value and turning Secret off all ask first, and the settings can't be switched off by editing preferences or Keychain items from Terminal.
+- **Orphaned secrets** — a deleted secret's Keychain item is kept for 30 days so restoring a snapshot brings it back; Diagnostics lists them with a Delete button.
+
 ## [1.5.0] - 2026-10-10
 
 ### Fixed

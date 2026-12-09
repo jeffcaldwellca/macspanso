@@ -43,7 +43,13 @@ final class EspansoConfigStore: ObservableObject {
         return names.sorted()
     }
 
-    init(matchDirectory: URL) {
+    private let secretStore: SecretStore?
+    /// False when the last directory listing itself failed (missing/unreadable root).
+    /// Orphan tracking is skipped then: an unscanned tree would orphan every secret.
+    private(set) var lastScanSucceeded = true
+
+    init(matchDirectory: URL, secretStore: SecretStore? = nil) {
+        self.secretStore = secretStore
         // Resolve symlinks once at the boundary: directory enumeration returns
         // symlink-resolved URLs (/private/var vs /var), and the store compares
         // constructed URLs against enumerated ones by equality throughout.
@@ -66,12 +72,23 @@ final class EspansoConfigStore: ObservableObject {
         watcher.watch(url: matchDirectory)
         scanSubdirectories().forEach { watcher.watch(url: $0) }
         matchFiles.forEach { watcher.watch(url: $0.url) }
+        reconcileSecrets()
+    }
+
+    /// Mark Keychain items no match references as orphaned (and purge expired ones).
+    /// Skipped when the on-disk picture may be incomplete. Keychain errors are
+    /// swallowed: they must never fail a YAML write. Never logs values.
+    func reconcileSecrets(now: Date = Date()) {
+        guard let secretStore, lastScanSucceeded, !matchFiles.contains(where: { $0.parseError != nil }) else { return }
+        let referenced = Set(allMatches.compactMap { $0.secretID })
+        try? OrphanReconciler.reconcile(referenced: referenced, store: secretStore, now: now)
     }
 
     /// espanso v2 loads both extensions.
     static let matchExtensions: Set<String> = ["yml", "yaml"]
 
     private func scanMatchDirectory() -> [URL] {
+        lastScanSucceeded = (try? FileManager.default.contentsOfDirectory(atPath: matchDirectory.path)) != nil
         guard let enumerator = FileManager.default.enumerator(
             at: matchDirectory,
             includingPropertiesForKeys: nil
@@ -252,6 +269,7 @@ final class EspansoConfigStore: ObservableObject {
         let url = matchFiles[index].url
         try write(matches, to: url)
         matchFiles[index].matches = matches
+        reconcileSecrets()
     }
 
     /// Update a single match in place.
@@ -264,6 +282,7 @@ final class EspansoConfigStore: ObservableObject {
                 // Write first; only update in-memory if the write succeeds.
                 try write(updated, to: url)
                 matchFiles[i].matches = updated
+                reconcileSecrets()
                 return
             }
         }
@@ -297,6 +316,7 @@ final class EspansoConfigStore: ObservableObject {
             let updatedMatches = matchFiles[index].matches + [match]
             try write(updatedMatches, to: url)
             matchFiles[index].matches = updatedMatches
+            reconcileSecrets()
         } else {
             // File doesn't exist yet — create it
             try write([match], to: url)
@@ -304,6 +324,7 @@ final class EspansoConfigStore: ObservableObject {
             matchFiles.append(newFile)
             matchFiles.sort { $0.url.path < $1.url.path }
             watcher.watch(url: url)
+            reconcileSecrets()
         }
     }
 
@@ -392,11 +413,23 @@ final class EspansoConfigStore: ObservableObject {
                 copy.triggers = newTriggers
             }
 
+            // A secret copy gets its own Keychain item, saved before the YAML that
+            // references it. If the original's payload is missing there is nothing to copy.
+            if original.isSecret, let oldID = original.secretID,
+               let secretStore, let payload = try secretStore.payload(for: oldID) {
+                let newID = UUID()
+                try secretStore.save(id: newID, payload: payload, label: "macspanso: \(copy.primaryTrigger)")
+                copy = SecretReference.makeSecret(copy, id: newID)
+            } else if original.isSecret {
+                copy = SecretReference.makeSecret(copy, id: UUID())
+            }
+
             var updated = matchFiles[i].matches
             updated.insert(copy, at: j + 1)
             let url = matchFiles[i].url
             try write(updated, to: url)
             matchFiles[i].matches = updated
+            reconcileSecrets()
             return copy
         }
         throw NSError(
@@ -489,6 +522,7 @@ final class EspansoConfigStore: ObservableObject {
             }
         }
         matchFiles.sort { $0.url.path < $1.url.path }
+        reconcileSecrets()
         if let firstError { throw firstError }
     }
 
@@ -502,6 +536,7 @@ final class EspansoConfigStore: ObservableObject {
                 updatedMatches.remove(at: j)
                 try write(updatedMatches, to: url)
                 matchFiles[i].matches = updatedMatches
+                reconcileSecrets()
                 return
             }
         }
@@ -522,6 +557,7 @@ final class EspansoConfigStore: ObservableObject {
                 firstError = firstError ?? error
             }
         }
+        reconcileSecrets()
         if let firstError { throw firstError }
     }
 
@@ -575,6 +611,7 @@ final class EspansoConfigStore: ObservableObject {
 
         // Re-sort to keep consistent ordering
         matchFiles.sort { $0.url.path < $1.url.path }
+        reconcileSecrets()
     }
 
     /// Called when the user chooses "Reload" in the external edit banner.
@@ -583,6 +620,7 @@ final class EspansoConfigStore: ObservableObject {
         guard let index = matchFiles.firstIndex(where: { $0.url == url }) else { return }
         let previous = matchFiles[index].matches
         matchFiles[index] = loadFile(at: url, reusingIDsFrom: previous)
+        reconcileSecrets()
     }
 
     /// Called when the user chooses "Keep Mine": the in-memory version wins, so

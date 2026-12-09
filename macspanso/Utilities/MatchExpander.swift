@@ -8,6 +8,7 @@ import Foundation
 /// render as `[name]` to indicate they would prompt the user.
 public enum MatchExpander {
     public static func preview(of match: EspansoMatch) -> String {
+        if match.isSecret { return "(secret)" }
         let template = match.replace ?? match.form ?? ""
         var output = template
 

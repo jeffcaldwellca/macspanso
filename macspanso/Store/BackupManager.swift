@@ -23,7 +23,7 @@ final class BackupManager {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "espanso-backup.\(Self.backupExtension)"
         panel.allowedContentTypes = [Self.backupType]
-        panel.message = "Save espanso match backup"
+        panel.message = "Save espanso match backup. Secret values aren't included — they stay in this Mac's Keychain."
         panel.canCreateDirectories = true
 
         guard await panel.begin() == .OK, var dest = panel.url else { return }
@@ -129,6 +129,17 @@ final class BackupManager {
                 return Snapshot(url: url, date: date)
             }
             .sorted { $0.date > $1.date }
+    }
+
+    /// Deletes every snapshot (used after a match is turned into a secret: older snapshots may
+    /// still hold its plain text). Other files in the directory are left alone.
+    static func deleteAllSnapshots() throws {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(at: snapshotsDirectory, includingPropertiesForKeys: nil)
+        else { return }
+        for url in urls where url.pathExtension == backupExtension {
+            try fm.removeItem(at: url)
+        }
     }
 
     private static func pruneOldSnapshots() {

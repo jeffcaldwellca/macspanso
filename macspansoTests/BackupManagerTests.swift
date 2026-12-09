@@ -182,4 +182,25 @@ final class BackupManagerTests: XCTestCase {
         XCTAssertEqual(try triggersOnDisk(), ["::a"])
         XCTAssertEqual(BackupManager.listSnapshots().count, 1, "the replaced state must be recoverable")
     }
+
+    func testDeleteAllSnapshotsRemovesOnlySnapshotFiles() throws {
+        let snapshots = try useTemporarySnapshotsDirectory()
+        let a = snapshots.appendingPathComponent("snapshot-a.macspanso")
+        let b = snapshots.appendingPathComponent("snapshot-b.macspanso")
+        let other = snapshots.appendingPathComponent("notes.txt")
+        for url in [a, b, other] { try "x".write(to: url, atomically: true, encoding: .utf8) }
+
+        try BackupManager.deleteAllSnapshots()
+
+        XCTAssertTrue(BackupManager.listSnapshots().isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: a.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: b.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.path), "only snapshot files are deleted")
+    }
+
+    func testDeleteAllSnapshotsWithNoDirectoryIsANoOp() throws {
+        let snapshots = try useTemporarySnapshotsDirectory()
+        try FileManager.default.removeItem(at: snapshots)
+        XCTAssertNoThrow(try BackupManager.deleteAllSnapshots())
+    }
 }
